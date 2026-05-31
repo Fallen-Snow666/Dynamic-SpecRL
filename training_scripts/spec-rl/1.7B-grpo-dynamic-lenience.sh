@@ -35,12 +35,14 @@ bash ${PROJECT_DIR}/training_scripts/train_grpo-spec-dynamic-lenience.sh \
     --bias 0.5 \
     --spec_dynamic_lenience True \
     --spec_lenience_pos_decay 2.0 \
-    --spec_lenience_entropy_beta 1.5 \
+    --spec_lenience_entropy_beta 1.0 \
     --spec_lenience_entropy_spike_beta 2.0 \
     --spec_lenience_pos_normalize True \
     --spec_lenience_pos_warmup 0.15 \
-    --spec_lenience_pos_abs_decay 0.001 \
-    --spec_lenience_static_mix 0.4 \
+    --spec_lenience_pos_abs_decay 0.0 \
+    --spec_lenience_static_mix 0.3 \
     --spec_lenience_max 0.5 \
+    --spec_lenience_step_warmup 40 \
+    --spec_lenience_step_min_frac 0.3 \
     --checkpoint_path ${SAVE_PATH} \
     --project_name ${PROJECT_NAME}

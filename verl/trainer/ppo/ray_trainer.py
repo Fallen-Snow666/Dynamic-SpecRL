@@ -1354,6 +1354,18 @@ class RayPPOTrainer:
                                             "compute_log_prob; ensure calculate_entropy=True."
                                         )
                                     l_base = abs(float(spec_bias))
+                                    # 训练步退火：早期减小 l_base（少复用、多新鲜样本，
+                                    # 加速早期收敛），W 步后线性升到满值。W=0 关闭。
+                                    step_warmup = float(self.config.trainer.get(
+                                        "spec_lenience_step_warmup", 0
+                                    ))
+                                    if step_warmup > 0:
+                                        l_min_frac = float(self.config.trainer.get(
+                                            "spec_lenience_step_min_frac", 0.0
+                                        ))
+                                        progress = min(1.0, float(self.global_steps) / step_warmup)
+                                        l_scale = l_min_frac + (1.0 - l_min_frac) * progress
+                                        l_base = l_base * l_scale
                                     out = spec_cut_with_dynamic_lenience(
                                         old_logp=old_logp,
                                         new_logp=new_logp,

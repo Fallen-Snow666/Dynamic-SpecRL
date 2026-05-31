@@ -17,13 +17,15 @@ BENCHMARKS="amc23,math500,gsm8k,minerva_math,olympiadbench,mmlu_stem"
 # 静态 SPEC-RL:
 # CKPT_DIR=/workspace/output/spec-rl-grpo-1.7b/spec-rl_deepmath_train_sample_6144_Qwen3-1.7B-base_max_response2048_batch128_rollout2_vllm_True_bias0.5
 # 动态 SPEC-RL v1 (posdec0.01):
-CKPT_DIR=/workspace/output/spec-rl-dynamic-grpo-1.7b/spec-rl-dynamic_deepmath_train_sample_6144_Qwen3-1.7B-base_max_response2048_batch128_rollout2_vllm_True_bias0.5_dynlTrue_posdec0.01_entb1.0_entsp2.0
+# CKPT_DIR=/workspace/output/spec-rl-dynamic-grpo-1.7b/spec-rl-dynamic_deepmath_train_sample_6144_Qwen3-1.7B-base_max_response2048_batch128_rollout2_vllm_True_bias0.5_dynlTrue_posdec0.01_entb1.0_entsp2.0
 # 动态 SPEC-RL v2:
 # CKPT_DIR=/workspace/output/spec-rl-dynamic-grpo-1.7b/spec-rl-dynamic_deepmath_train_sample_6144_Qwen3-1.7B-base_max_response2048_batch128_rollout2_vllm_True_bias0.5_dynlTrue_posdec2.0_entb1.0_entsp2.0_posnormTrue_warm0.15_mix0.3_lmax0.5
 # 动态 SPEC-RL v3:
-CKPT_DIR=/workspace/output/spec-rl-dynamic-grpo-1.7b/spec-rl-dynamic_deepmath_train_sample_6144_Qwen3-1.7B-base_max_response2048_batch128_rollout2_vllm_True_bias0.5_dynlTrue_posdec2.0_entb1.5_entsp2.0_posnormTrue_warm0.15_absdec0.001_mix0.4_lmax0.5
+# CKPT_DIR=/workspace/output/spec-rl-dynamic-grpo-1.7b/spec-rl-dynamic_deepmath_train_sample_6144_Qwen3-1.7B-base_max_response2048_batch128_rollout2_vllm_True_bias0.5_dynlTrue_posdec2.0_entb1.5_entsp2.0_posnormTrue_warm0.15_absdec0.001_mix0.4_lmax0.5
+# 动态 SPEC-RL v4:
+# CKPT_DIR=/workspace/output/spec-rl-dynamic-grpo-1.7b/spec-rl-dynamic_deepmath_train_sample_6144_Qwen3-1.7B-base_max_response2048_batch128_rollout2_vllm_True_bias0.5_dynlTrue_posdec2.0_entb1.0_entsp2.0_posnormTrue_warm0.15_absdec0.0_mix0.3_lmax0.5_stepw40_stepmf0.3
 # Vanilla:
-# CKPT_DIR=/workspace/output/vanilla-grpo-1.7b/spec-rl_deepmath_train_sample_6144_Qwen3-1.7B-base_max_response2048_batch128_rollout2_vllm
+CKPT_DIR=/workspace/output/vanilla-grpo-1.7b/spec-rl_deepmath_train_sample_6144_Qwen3-1.7B-base_max_response2048_batch128_rollout2_vllm
 
 BASE_MODEL_DIR=/workspace/models/Qwen3-1.7B-base
 

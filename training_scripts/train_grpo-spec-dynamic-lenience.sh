@@ -45,16 +45,19 @@ CHECKPOINT_PATH=/workspace/output/spec-rl-dynamic-grpo-1.7b
 SPEC_DECODING=True
 BIAS=0.5
 SPEC_DYNAMIC_LENIENCE=True
-# v3 默认：归一化位置 + warmup + 混合绝对衰减（保护长链路 math500/minerva）
+# v4 默认 = 已验证的 v2 token 级公式（v3 的额外收紧经评测有害，已回退）+ 训练步退火
 SPEC_LENIENCE_POS_DECAY=2.0          # 归一化位置 tau∈[0,1] 衰减率（pos_normalize=True 建议 1~4）
-SPEC_LENIENCE_ENTROPY_BETA=1.5       # 自适应归一化熵的惩罚强度（v3: 1.0→1.5，难题不确定时更严）
+SPEC_LENIENCE_ENTROPY_BETA=1.0       # 自适应归一化熵的惩罚强度（回退到 v2）
 SPEC_LENIENCE_ENTROPY_SPIKE_BETA=2.0 # 熵相对因果基线突增的惩罚强度
 SPEC_LENIENCE_POS_NORMALIZE=True     # 位置按每条响应长度归一化（长度无关）
 SPEC_LENIENCE_POS_WARMUP=0.15        # 前 15% 位置线性 ramp，抑制“最早期最宽容”
-SPEC_LENIENCE_POS_ABS_DECAY=0.001    # v3 新增：叠加 exp(-gamma_abs*t) 绝对衰减，超长生成末段额外收紧
+SPEC_LENIENCE_POS_ABS_DECAY=0.0      # 关闭绝对衰减（v3 实测伤 amc23，回退）
 SPEC_LENIENCE_ENTROPY_NORM=0         # 熵归一化常数；0/null=按 batch 均值自适应（如设 log(vocab)）
-SPEC_LENIENCE_STATIC_MIX=0.4         # 与静态 l_base 混合权重（v3: 0.3→0.4，拉回 math500/minerva）
+SPEC_LENIENCE_STATIC_MIX=0.3         # 与静态 l_base 混合权重
 SPEC_LENIENCE_MAX=0.5                # l_t 上限（建议 ≤ bias，避免任何位置比静态更宽容）
+# v4 新增：训练步退火（正交于 token 级公式），治 v2 前中期收敛慢
+SPEC_LENIENCE_STEP_WARMUP=40         # 前 W 步 l_base 线性升到满值；0=关闭
+SPEC_LENIENCE_STEP_MIN_FRAC=0.3      # 起始 l_base 比例（step0 时 l_base*该值；早期少复用）
 
 
 generate_suffix() {
@@ -95,6 +98,8 @@ generate_suffix() {
       --spec_lenience_pos_abs_decay) suffix+="_absdec$2"; shift 2 ;;
       --spec_lenience_static_mix) suffix+="_mix$2"; shift 2 ;;
       --spec_lenience_max) suffix+="_lmax$2"; shift 2 ;;
+      --spec_lenience_step_warmup) suffix+="_stepw$2"; shift 2 ;;
+      --spec_lenience_step_min_frac) suffix+="_stepmf$2"; shift 2 ;;
       --suffix) input_suffix="$2"; suffix_provided=true; shift 2 ;;
       *) shift ;;
     esac
@@ -165,6 +170,8 @@ while [[ "$#" -gt 0 ]]; do
     --spec_lenience_entropy_norm) SPEC_LENIENCE_ENTROPY_NORM="$2"; shift 2 ;;
     --spec_lenience_static_mix) SPEC_LENIENCE_STATIC_MIX="$2"; shift 2 ;;
     --spec_lenience_max) SPEC_LENIENCE_MAX="$2"; shift 2 ;;
+    --spec_lenience_step_warmup) SPEC_LENIENCE_STEP_WARMUP="$2"; shift 2 ;;
+    --spec_lenience_step_min_frac) SPEC_LENIENCE_STEP_MIN_FRAC="$2"; shift 2 ;;
     --suffix) SUFFIX="$2"; shift 2 ;;
     *)
       echo "Unknown option: $1"
@@ -206,6 +213,8 @@ echo "Spec Lenience Pos Abs Decay: $SPEC_LENIENCE_POS_ABS_DECAY"
 echo "Spec Lenience Entropy Norm: $SPEC_LENIENCE_ENTROPY_NORM"
 echo "Spec Lenience Static Mix: $SPEC_LENIENCE_STATIC_MIX"
 echo "Spec Lenience Max: $SPEC_LENIENCE_MAX"
+echo "Spec Lenience Step Warmup: $SPEC_LENIENCE_STEP_WARMUP"
+echo "Spec Lenience Step Min Frac: $SPEC_LENIENCE_STEP_MIN_FRAC"
 
 mkdir -p $CHECKPOINT_PATH
 mkdir -p $CHECKPOINT_PATH/$RUN_NAME
@@ -269,6 +278,8 @@ python3 -m verl.trainer.main_ppo \
     +trainer.spec_lenience_entropy_norm=$SPEC_LENIENCE_ENTROPY_NORM \
     +trainer.spec_lenience_static_mix=$SPEC_LENIENCE_STATIC_MIX \
     +trainer.spec_lenience_max=$SPEC_LENIENCE_MAX \
+    +trainer.spec_lenience_step_warmup=$SPEC_LENIENCE_STEP_WARMUP \
+    +trainer.spec_lenience_step_min_frac=$SPEC_LENIENCE_STEP_MIN_FRAC \
     trainer.rollout_data_dir=$WORKING_DIR/rollouts/$RUN_NAME \
     trainer.n_gpus_per_node=$NUM_GPU \
     trainer.nnodes=1 \
