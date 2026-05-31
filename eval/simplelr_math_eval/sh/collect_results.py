@@ -258,7 +258,18 @@ def collect_results(base_dir, model_name, num_threads=8, temperature=None):
     metrics_files = glob.glob(f"{base_dir}/**/test_*metrics.json", recursive=True)
     
     if temperature is not None:
-        metrics_files = [f for f in metrics_files if f"t{temperature}" in f]
+        filtered = [f for f in metrics_files if f"t{temperature}" in f]
+        if filtered:
+            metrics_files = filtered
+        elif metrics_files:
+            print(
+                f"[WARN] 未找到含 t{temperature} 的 metrics 文件（共 {len(metrics_files)} 个），"
+                f"将使用全部 metrics（评测多为 t1.0 时请传 --temperature 1.0 或 --temperature -1）"
+            )
+    
+    if not metrics_files:
+        print(f"[WARN] 在 {base_dir} 下未找到 test_*metrics.json")
+        return results
     
     # Create arguments for parallel processing
     process_args = [(f, model_name) for f in metrics_files]
@@ -341,6 +352,13 @@ def create_summary(results):
         rows.append(row)
     
     df = pd.DataFrame(rows)
+    if df.empty or 'model' not in df.columns:
+        raise ValueError(
+            "未收集到任何评测结果。请检查：\n"
+            f"  1) --base_dir 是否为含 global_step_*/<benchmark>/test_*metrics.json 的目录\n"
+            f"  2) --temperature 是否与文件名一致（如 t1.0 用 --temperature 1.0，不限温度用 --temperature -1）\n"
+            f"  3) --benchmarks 是否与已有 benchmark 目录名一致"
+        )
     
     # Sort DataFrame by checkpoint/global_step number
     def get_step_number(model_name):
@@ -454,6 +472,31 @@ def sort_checkpoints(models):
     
     return sorted_models
 
+
+def _subplot_grid(num_benchmarks):
+    n_cols = 3
+    n_rows = (num_benchmarks + 1 + n_cols - 1) // n_cols
+    return n_rows, n_cols
+
+
+def _extract_checkpoint_labels(models):
+    checkpoints = []
+    for model in models:
+        if "checkpoint-final" in model:
+            checkpoints.append("final")
+            continue
+        checkpoint_match = re.search(r"checkpoint-(\d+)", model)
+        if checkpoint_match:
+            checkpoints.append(checkpoint_match.group(1))
+            continue
+        global_step_match = re.search(r"global_step[_]?(\d+)", model)
+        if global_step_match:
+            checkpoints.append(f"step{global_step_match.group(1)}")
+        else:
+            checkpoints.append("unknown")
+    return checkpoints
+
+
 def plot_training_progress(results, output_dir, benchmarks=None):
     """Plot training progress for each model series"""
     # Get all unique benchmarks
@@ -477,29 +520,9 @@ def plot_training_progress(results, output_dir, benchmarks=None):
         if len(models) <= 1:
             continue
             
-        # Sort checkpoints
         models = sort_checkpoints(models)
-        
-        # Extract checkpoint numbers for x-axis
-        checkpoints = []
-        for model in models:
-            if 'checkpoint-final' in model:
-                checkpoints.append('final')
-            else:
-                checkpoint_match = re.search(r'checkpoint-(\d+)', model)
-                if checkpoint_match:
-                    checkpoints.append(checkpoint_match.group(1))
-                    continue
-                global_step_match = re.search(r'global_step[_]?(\d+)', model)
-                if global_step_match:
-                    checkpoints.append(f'step{global_step_match.group(1)}')
-                else:
-                    checkpoints.append('unknown')
-
-        # Create figures
-        n_benchmarks = len(all_benchmarks) + 1  # +1 for average
-        n_cols = 3
-        n_rows = (n_benchmarks + n_cols - 1) // n_cols
+        checkpoints = _extract_checkpoint_labels(models)
+        n_rows, n_cols = _subplot_grid(len(all_benchmarks))
         
         # Create three separate figures with the same layout
         for plot_type in ['acc_tokens', 'acc_keywords', 'tokens_keywords', 'acc_pass_acc']:
@@ -644,27 +667,10 @@ def plot_training_progress(results, output_dir, benchmarks=None):
         if len(models) <= 1:
             continue
             
-        # Sort checkpoints
         models = sort_checkpoints(models)
-        
-        # Extract checkpoint numbers for x-axis
-        checkpoints = []
-        for model in models:
-            if 'checkpoint-final' in model:
-                checkpoints.append('final')
-            else:
-                checkpoint_match = re.search(r'checkpoint-(\d+)', model)
-                if checkpoint_match:
-                    checkpoints.append(checkpoint_match.group(1))
-                    continue
-                global_step_match = re.search(r'global_step[_]?(\d+)', model)
-                if global_step_match:
-                    checkpoints.append(f'step{global_step_match.group(1)}')
-                else:
-                    checkpoints.append('unknown')
+        checkpoints = _extract_checkpoint_labels(models)
+        n_rows, n_cols = _subplot_grid(len(all_benchmarks))
 
-        
-        # Create figures for correct/wrong tokens
         for plot_type in ['correct_tokens', 'wrong_tokens']:
             fig, axes = plt.subplots(n_rows, n_cols, figsize=(15, 5*n_rows))
             fig.suptitle(f'Training Progress - {base_name} - {"Correct" if plot_type == "correct_tokens" else "Wrong"} Answer Tokens')
@@ -775,10 +781,9 @@ def plot_training_progress(results, output_dir, benchmarks=None):
             continue
             
         models = sort_checkpoints(models)
-        
-        # Extract checkpoint numbers for x-axis
+        checkpoints = _extract_checkpoint_labels(models)
+        n_rows, n_cols = _subplot_grid(len(all_benchmarks))
 
-        # Create figures for clip ratio and stop tokens relationships
         for plot_type in ['clip_ratio', 'avg_stop_tokens']:
             fig, axes = plt.subplots(n_rows, n_cols, figsize=(15, 5*n_rows))
             fig.suptitle(f'Training Progress - {base_name} - {plot_type.replace("_", " ").title()}')
@@ -890,190 +895,133 @@ def plot_training_progress(results, output_dir, benchmarks=None):
             except Exception as e:
                 print(f"Error saving plot: {e}")
             plt.close(fig)
-            
-    #Create figure for box_ratio vs tokens plot
-    fig, axes = plt.subplots(n_rows, n_cols, figsize=(15, 5*n_rows))
-    fig.suptitle(f'Training Progress - {base_name} (Box Ratio and Token Length)')
-    axes = axes.flatten()
-    avg_metrics = defaultdict(list)
-    for model in models:
-        metrics = results[model]
-        model_box_ratio = []
-        model_tokens = []
-        for benchmark in all_benchmarks:
-            if benchmark in metrics:
-                model_box_ratio.append(metrics[benchmark].get('box_ratio', 0))
-                model_tokens.append(metrics[benchmark].get('tokens', 0))
-        avg_metrics['box_ratio'].append(sum(model_box_ratio) / len(model_box_ratio) if model_box_ratio else 0)
-        avg_metrics['tokens'].append(sum(model_tokens) / len(model_tokens) if model_tokens else 0)
 
-    # Plot the combined box_ratio vs token length
-    ax = axes[0]
-    ax.set_title('Average Box Ratio and Token Length')
-    ax.set_xlabel('Checkpoint')
-    ax.set_ylabel('Box Ratio and Tokens')
-    
-    line1 = ax.plot(range(len(checkpoints)), avg_metrics['box_ratio'], marker='o', color='#1f77b4', label='Box Ratio')
-    ax_twin = ax.twinx()
-    line2 = ax_twin.plot(range(len(checkpoints)), avg_metrics['tokens'], marker='s', color='#ff7f0e', label='Token Length')
+    for base_name, models in model_groups.items():
+        if len(models) <= 1:
+            continue
+        models = sort_checkpoints(models)
+        checkpoints = _extract_checkpoint_labels(models)
+        n_rows, n_cols = _subplot_grid(len(all_benchmarks))
 
-    ax.set_xticks(range(len(checkpoints)))
-    ax.set_xticklabels(checkpoints, rotation=45)
-    ax.grid(True, alpha=0.3)
-    
-    
-    # Add value annotations
-    for i, (v1, v2) in enumerate(zip(avg_metrics['box_ratio'], avg_metrics['tokens'])):
-        ax.annotate(f'{v1:.2f}', (i, v1), textcoords="offset points", xytext=(0,10), ha='center', color='#1f77b4', fontsize=8)
-        ax_twin.annotate(f'{v2:.1f}', (i, v2), textcoords="offset points", xytext=(0,-15), ha='center', color='#ff7f0e', fontsize=8)
-        
-    
-    lines = line1 + line2
-    labels = [l.get_label() for l in lines]
-    ax.legend(lines, labels, loc='upper left')
-    
-    # Plot individual benchmarks
-    for i, benchmark in enumerate(all_benchmarks, start=1):
-        ax = axes[i]
-        ax.set_title(benchmark)
-        ax.set_xlabel('Checkpoint')
-        ax.set_ylabel('Box Ratio and Tokens')
-
-        box_ratio_values = []
-        token_values = []
+        fig, axes = plt.subplots(n_rows, n_cols, figsize=(15, 5 * n_rows))
+        fig.suptitle(f"Training Progress - {base_name} (Box Ratio and Token Length)")
+        axes = axes.flatten()
+        avg_metrics = defaultdict(list)
         for model in models:
-            metrics = results[model].get(benchmark, {})
-            box_ratio_values.append(metrics.get('box_ratio', 0))
-            token_values.append(metrics.get('tokens', 0))
+            metrics = results[model]
+            model_box_ratio = []
+            model_tokens = []
+            for benchmark in all_benchmarks:
+                if benchmark in metrics:
+                    model_box_ratio.append(metrics[benchmark].get("box_ratio", 0))
+                    model_tokens.append(metrics[benchmark].get("tokens", 0))
+            avg_metrics["box_ratio"].append(
+                sum(model_box_ratio) / len(model_box_ratio) if model_box_ratio else 0
+            )
+            avg_metrics["tokens"].append(
+                sum(model_tokens) / len(model_tokens) if model_tokens else 0
+            )
 
-        line1 = ax.plot(range(len(checkpoints)), box_ratio_values, marker='o', color='#1f77b4', label='Box Ratio')
+        ax = axes[0]
+        ax.set_title("Average Box Ratio and Token Length")
+        line1 = ax.plot(
+            range(len(checkpoints)), avg_metrics["box_ratio"], marker="o", color="#1f77b4", label="Box Ratio"
+        )
         ax_twin = ax.twinx()
-        line2 = ax_twin.plot(range(len(checkpoints)), token_values, marker='s', color='#ff7f0e', label='Token Length')
-
+        line2 = ax_twin.plot(
+            range(len(checkpoints)), avg_metrics["tokens"], marker="s", color="#ff7f0e", label="Token Length"
+        )
         ax.set_xticks(range(len(checkpoints)))
         ax.set_xticklabels(checkpoints, rotation=45)
         ax.grid(True, alpha=0.3)
+        ax.legend(line1 + line2, [l.get_label() for l in line1 + line2], loc="upper left")
 
-        # Add value annotations
-        for j, (v1, v2) in enumerate(zip(box_ratio_values, token_values)):
-            ax.annotate(f'{v1:.2f}', (j, v1), textcoords="offset points", xytext=(0,10), ha='center', color='#1f77b4', fontsize=8)
-            ax_twin.annotate(f'{v2:.1f}', (j, v2), textcoords="offset points", xytext=(0,-15), ha='center', color='#ff7f0e', fontsize=8)
+        for i, benchmark in enumerate(all_benchmarks, start=1):
+            ax = axes[i]
+            ax.set_title(benchmark)
+            box_ratio_values = []
+            token_values = []
+            for model in models:
+                m = results[model].get(benchmark, {})
+                box_ratio_values.append(m.get("box_ratio", 0))
+                token_values.append(m.get("tokens", 0))
+            line1 = ax.plot(range(len(checkpoints)), box_ratio_values, marker="o", color="#1f77b4")
+            ax_twin = ax.twinx()
+            line2 = ax_twin.plot(range(len(checkpoints)), token_values, marker="s", color="#ff7f0e")
+            ax.set_xticks(range(len(checkpoints)))
+            ax.set_xticklabels(checkpoints, rotation=45)
+            ax.grid(True, alpha=0.3)
 
-        lines = line1 + line2
-        labels = [l.get_label() for l in lines]
-        ax.legend(lines, labels, loc='upper left')
-    
-
-    # Remove empty subplots
-    for i in range(len(all_benchmarks) + 1, len(axes)):
-        fig.delaxes(axes[i])
-
-    fig.tight_layout()
-    output_filename = os.path.join(output_dir, f'{base_name}_box_ratio_and_token_length.png')
-
-
-    if os.path.exists(output_filename):
+        for i in range(len(all_benchmarks) + 1, len(axes)):
+            fig.delaxes(axes[i])
+        fig.tight_layout()
+        out_box = os.path.join(output_dir, f"{base_name}_box_ratio_and_token_length.png")
         try:
-            os.remove(output_filename)
+            fig.savefig(out_box)
+            print(f"Saved plot to: {out_box}")
         except Exception as e:
-            print(f"Warning: Could not remove existing file {output_filename}: {e}")
+            print(f"Error saving plot: {e}")
+        plt.close(fig)
 
-    try:
-        fig.savefig(output_filename)
-        print(f"Saved plot to: {output_filename}")
-    except Exception as e:
-        print(f"Error saving plot: {e}")
-    plt.close(fig)
-    
-    # Create the plot for Repeat Ratio vs Tokens
-    fig, axes = plt.subplots(n_rows, n_cols, figsize=(15, 5*n_rows))
-    fig.suptitle(f'Training Progress - {base_name} (Repeat Ratio and Token Length)')
-    axes = axes.flatten()
-    avg_metrics = defaultdict(list)
-    for model in models:
-        metrics = results[model]
-        model_repeat_ratio = []
-        model_tokens = []
-        for benchmark in all_benchmarks:
-            if benchmark in metrics:
-                model_repeat_ratio.append(metrics[benchmark].get('repeat_ratio', 0))
-                model_tokens.append(metrics[benchmark].get('tokens', 0))
-        avg_metrics['repeat_ratio'].append(sum(model_repeat_ratio) / len(model_repeat_ratio) if model_repeat_ratio else 0)
-        avg_metrics['tokens'].append(sum(model_tokens) / len(model_tokens) if model_tokens else 0)
-
-    # Plot the combined repeat_ratio vs token length
-    ax = axes[0]
-    ax.set_title('Average Repeat Ratio and Token Length')
-    ax.set_xlabel('Checkpoint')
-    ax.set_ylabel('Repeat Ratio and Tokens')
-        
-    line1 = ax.plot(range(len(checkpoints)), avg_metrics['repeat_ratio'], marker='o', color='#9467bd', label='Repeat Ratio')
-    ax_twin = ax.twinx()
-    line2 = ax_twin.plot(range(len(checkpoints)), avg_metrics['tokens'], marker='s', color='#ff7f0e', label='Token Length')
-
-    ax.set_xticks(range(len(checkpoints)))
-    ax.set_xticklabels(checkpoints, rotation=45)
-    ax.grid(True, alpha=0.3)
-        
-    # Add value annotations
-    for i, (v1, v2) in enumerate(zip(avg_metrics['repeat_ratio'], avg_metrics['tokens'])):
-        ax.annotate(f'{v1:.2f}', (i, v1), textcoords="offset points", xytext=(0,10), ha='center', color='#9467bd', fontsize=8)
-        ax_twin.annotate(f'{v2:.1f}', (i, v2), textcoords="offset points", xytext=(0,-15), ha='center', color='#ff7f0e', fontsize=8)
-        
-    lines = line1 + line2
-    labels = [l.get_label() for l in lines]
-    ax.legend(lines, labels, loc='upper left')
-        
-    # Plot individual benchmarks
-    for i, benchmark in enumerate(all_benchmarks, start=1):
-        ax = axes[i]
-        ax.set_title(benchmark)
-        ax.set_xlabel('Checkpoint')
-        ax.set_ylabel('Repeat Ratio and Tokens')
-
-        repeat_ratio_values = []
-        token_values = []
+        fig, axes = plt.subplots(n_rows, n_cols, figsize=(15, 5 * n_rows))
+        fig.suptitle(f"Training Progress - {base_name} (Repeat Ratio and Token Length)")
+        axes = axes.flatten()
+        avg_metrics = defaultdict(list)
         for model in models:
-            metrics = results[model].get(benchmark, {})
-            repeat_ratio_values.append(metrics.get('repeat_ratio', 0))
-            token_values.append(metrics.get('tokens', 0))
+            metrics = results[model]
+            model_repeat_ratio = []
+            model_tokens = []
+            for benchmark in all_benchmarks:
+                if benchmark in metrics:
+                    model_repeat_ratio.append(metrics[benchmark].get("repeat_ratio", 0))
+                    model_tokens.append(metrics[benchmark].get("tokens", 0))
+            avg_metrics["repeat_ratio"].append(
+                sum(model_repeat_ratio) / len(model_repeat_ratio) if model_repeat_ratio else 0
+            )
+            avg_metrics["tokens"].append(
+                sum(model_tokens) / len(model_tokens) if model_tokens else 0
+            )
 
-        line1 = ax.plot(range(len(checkpoints)), repeat_ratio_values, marker='o', color='#9467bd', label='Repeat Ratio')
+        ax = axes[0]
+        ax.set_title("Average Repeat Ratio and Token Length")
+        line1 = ax.plot(
+            range(len(checkpoints)), avg_metrics["repeat_ratio"], marker="o", color="#9467bd", label="Repeat Ratio"
+        )
         ax_twin = ax.twinx()
-        line2 = ax_twin.plot(range(len(checkpoints)), token_values, marker='s', color='#ff7f0e', label='Token Length')
-
+        line2 = ax_twin.plot(
+            range(len(checkpoints)), avg_metrics["tokens"], marker="s", color="#ff7f0e", label="Token Length"
+        )
         ax.set_xticks(range(len(checkpoints)))
         ax.set_xticklabels(checkpoints, rotation=45)
         ax.grid(True, alpha=0.3)
+        ax.legend(line1 + line2, [l.get_label() for l in line1 + line2], loc="upper left")
 
-        # Add value annotations
-        for j, (v1, v2) in enumerate(zip(repeat_ratio_values, token_values)):
-            ax.annotate(f'{v1:.2f}', (j, v1), textcoords="offset points", xytext=(0,10), ha='center', color='#9467bd', fontsize=8)
-            ax_twin.annotate(f'{v2:.1f}', (j, v2), textcoords="offset points", xytext=(0,-15), ha='center', color='#ff7f0e', fontsize=8)
+        for i, benchmark in enumerate(all_benchmarks, start=1):
+            ax = axes[i]
+            ax.set_title(benchmark)
+            repeat_ratio_values = []
+            token_values = []
+            for model in models:
+                m = results[model].get(benchmark, {})
+                repeat_ratio_values.append(m.get("repeat_ratio", 0))
+                token_values.append(m.get("tokens", 0))
+            line1 = ax.plot(range(len(checkpoints)), repeat_ratio_values, marker="o", color="#9467bd")
+            ax_twin = ax.twinx()
+            line2 = ax_twin.plot(range(len(checkpoints)), token_values, marker="s", color="#ff7f0e")
+            ax.set_xticks(range(len(checkpoints)))
+            ax.set_xticklabels(checkpoints, rotation=45)
+            ax.grid(True, alpha=0.3)
 
-        lines = line1 + line2
-        labels = [l.get_label() for l in lines]
-        ax.legend(lines, labels, loc='upper left')
-        
-    # Remove empty subplots
-    for i in range(len(all_benchmarks) + 1, len(axes)):
-        fig.delaxes(axes[i])
-
-    fig.tight_layout()
-    output_filename = os.path.join(output_dir, f'{base_name}_repeat_ratio_and_token_length.png')
-
-    if os.path.exists(output_filename):
+        for i in range(len(all_benchmarks) + 1, len(axes)):
+            fig.delaxes(axes[i])
+        fig.tight_layout()
+        out_repeat = os.path.join(output_dir, f"{base_name}_repeat_ratio_and_token_length.png")
         try:
-            os.remove(output_filename)
+            fig.savefig(out_repeat)
+            print(f"Saved plot to: {out_repeat}")
         except Exception as e:
-            print(f"Warning: Could not remove existing file {output_filename}: {e}")
-
-    try:
-        fig.savefig(output_filename)
-        print(f"Saved plot to: {output_filename}")
-    except Exception as e:
-        print(f"Error saving plot: {e}")
-    plt.close(fig)
+            print(f"Error saving plot: {e}")
+        plt.close(fig)
 
 def main(args):
     base_dir = args.base_dir
@@ -1108,18 +1056,29 @@ def main(args):
     df.to_csv(output_file, index=False)
     print(f"\nResults saved to {output_file}")
     
-    # Plot training progress
     print("\nCreating training progress plots...")
-    plot_training_progress(results, args.plot_dir, benchmarks)
+    try:
+        plot_training_progress(results, args.plot_dir, benchmarks)
+    except Exception as e:
+        import traceback
+        print(f"[WARN] 绘图失败，但 CSV 已保存: {e}")
+        traceback.print_exc()
     
     
     # Sync to wandb if enabled
     if args.use_wandb:
-        print("\nSyncing to wandb...")
-        if args.wandb_api_key:
-            wandb.login(key=args.wandb_api_key)
-        sync_to_wandb(args, results, args.wandb_project, df, args.plot_dir, args.output_path)
-        print("Wandb sync completed!")
+        api_key = (args.wandb_api_key or os.environ.get("WANDB_API_KEY") or "").strip()
+        _invalid_keys = {"", "TO_BE_FILLED", "1234567890"}
+        if api_key in _invalid_keys:
+            print(
+                "\n[WARN] 跳过 wandb：未配置有效 API key。"
+                "请 export WANDB_API_KEY=你的key（在 https://wandb.ai/authorize 创建）后重跑 collect。"
+            )
+        else:
+            print("\nSyncing to wandb...")
+            wandb.login(key=api_key)
+            sync_to_wandb(args, results, args.wandb_project, df, args.plot_dir, args.output_path)
+            print("Wandb sync completed!")
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser()
@@ -1129,7 +1088,7 @@ if __name__ == "__main__":
     parser.add_argument("--wandb_run_name", type=str, default=None)
     parser.add_argument("--plot_dir", type=str, default=None)
     parser.add_argument("--wandb_project", type=str, default="math-eval-results")
-    parser.add_argument("--wandb_api_key", type=str, default="1234567890")
+    parser.add_argument("--wandb_api_key", type=str, default=None)
     parser.add_argument("--use_wandb", action="store_true")
     parser.add_argument("--num_threads", type=int, default=8)
     parser.add_argument("--benchmarks", type=str, 

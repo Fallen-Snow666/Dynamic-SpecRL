@@ -64,7 +64,8 @@ from verl.utils.torch_functional import masked_mean
 from verl.utils.tracking import ValidationGenerationsLogger
 
 from verl.utils.speculative_decoding import spec_cut, \
-    spec_cut_with_knobs, rand_reuse_cut, rand_reuse_all_cut, \
+    spec_cut_with_knobs, spec_cut_with_dynamic_lenience, \
+    rand_reuse_cut, rand_reuse_all_cut, \
     build_ctx, align_prev_to_gen
 
 WorkerType = type[Worker]
@@ -1314,6 +1315,9 @@ class RayPPOTrainer:
                                 response_mask = aligned_old_response_mask
 
                                 spec_bias = self.config.trainer.get("spec_bias", 0.0)
+                                spec_dynamic_lenience = self.config.trainer.get(
+                                    "spec_dynamic_lenience", False
+                                )
                                 # params for ablation random reuse baselines
                                 random_reuse = self.config.trainer.get("random_reuse", 0.0)
                                 random_reuse_all = self.config.trainer.get("random_reuse_all", 0.0)
@@ -1339,6 +1343,53 @@ class RayPPOTrainer:
                                         old_logp=old_logp,
                                         new_logp=new_logp,
                                         response_mask=response_mask,
+                                        p_abs_thresh=None,
+                                        seed=1234,
+                                    )
+                                elif spec_dynamic_lenience:
+                                    entropys = pre_log_probs.batch.get("entropys")
+                                    if entropys is None:
+                                        raise ValueError(
+                                            "spec_dynamic_lenience requires entropys from "
+                                            "compute_log_prob; ensure calculate_entropy=True."
+                                        )
+                                    l_base = abs(float(spec_bias))
+                                    out = spec_cut_with_dynamic_lenience(
+                                        old_logp=old_logp,
+                                        new_logp=new_logp,
+                                        response_mask=response_mask,
+                                        entropy=entropys,
+                                        l_base=l_base,
+                                        pos_decay_gamma=self.config.trainer.get(
+                                            "spec_lenience_pos_decay", 0.01
+                                        ),
+                                        entropy_beta=self.config.trainer.get(
+                                            "spec_lenience_entropy_beta", 1.0
+                                        ),
+                                        entropy_spike_beta=self.config.trainer.get(
+                                            "spec_lenience_entropy_spike_beta", 2.0
+                                        ),
+                                        min_l=self.config.trainer.get(
+                                            "spec_lenience_min", 0.0
+                                        ),
+                                        max_l=self.config.trainer.get(
+                                            "spec_lenience_max", None
+                                        ),
+                                        pos_normalize=self.config.trainer.get(
+                                            "spec_lenience_pos_normalize", False
+                                        ),
+                                        pos_warmup_ratio=self.config.trainer.get(
+                                            "spec_lenience_pos_warmup", 0.0
+                                        ),
+                                        pos_abs_decay_gamma=self.config.trainer.get(
+                                            "spec_lenience_pos_abs_decay", 0.0
+                                        ),
+                                        entropy_norm=self.config.trainer.get(
+                                            "spec_lenience_entropy_norm", None
+                                        ),
+                                        static_mix=self.config.trainer.get(
+                                            "spec_lenience_static_mix", 0.0
+                                        ),
                                         p_abs_thresh=None,
                                         seed=1234,
                                     )

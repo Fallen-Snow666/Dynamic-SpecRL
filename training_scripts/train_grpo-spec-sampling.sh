@@ -8,6 +8,11 @@ export DATA_PATH=${WORKING_DIR}/data
 export LOG_PATH=${WORKING_DIR}/logs
 mkdir -p $LOG_PATH
 
+TRAINER_LOGGER="['console']"
+if [[ -n "${WANDB_API_KEY:-}" ]]; then
+  TRAINER_LOGGER="['console','wandb']"
+fi
+
 
 # Default values
 PROJECT_NAME=verl-0.5-train
@@ -35,8 +40,8 @@ SAVE_FREQ=10
 TEST_FREQ=10
 NUM_GPU=8
 REWARD_FN_PATH=${WORKING_DIR}/custom_reward/verl_math_verify.py
-MODEL_PATH=path-to-default-base-model-dir
-CHECKPOINT_PATH=path-to-default-save-model-path
+MODEL_PATH=/workspace/models
+CHECKPOINT_PATH=/workspace/output/spec-rl-grpo-1.7b
 SPEC_DECODING=False
 BIAS=0.0
 
@@ -165,6 +170,11 @@ mkdir -p $CHECKPOINT_PATH/$RUN_NAME
 
 export RAY_memory_usage_threshold=0.99
 
+_VERL_ROOT="${WORKING_DIR:-/workspace/Spec-RL}"
+# shellcheck disable=SC1091
+source "${_VERL_ROOT}/eval/fix_antlr_for_verl.sh"
+fix_antlr_for_verl
+
 python3 -m verl.trainer.main_ppo \
     algorithm.adv_estimator=grpo \
     data.train_files=$DATA_PATH/$DATASET_NAME/$TRAIN_FILE_NAME.parquet \
@@ -200,11 +210,13 @@ python3 -m verl.trainer.main_ppo \
     algorithm.kl_ctrl.kl_coef=$KL_COEF \
     custom_reward_function.path=$REWARD_FN_PATH \
     trainer.critic_warmup=0 \
-    trainer.logger=['console','wandb'] \
+    trainer.val_before_train=False \
+    trainer.logger=$TRAINER_LOGGER \
     trainer.project_name=$PROJECT_NAME \
     trainer.experiment_name=$RUN_NAME \
     +trainer.spec_decoding=$SPEC_DECODING \
     +trainer.spec_bias=$BIAS \
+    +trainer.spec_dynamic_lenience=False \
     trainer.rollout_data_dir=$WORKING_DIR/rollouts/$RUN_NAME \
     trainer.n_gpus_per_node=$NUM_GPU \
     trainer.nnodes=1 \

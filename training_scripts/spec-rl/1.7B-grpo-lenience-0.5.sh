@@ -1,12 +1,16 @@
 #!/bin/bash
 
-PROJECT_DIR=path-to-root-project-dir
-MODEL_PATH=path-to-your-model-path
-SAVE_PATH=path-to-your-save-path
-PROJECT_NAME=your-custom-project-name
+PROJECT_DIR=/workspace/Spec-RL
+MODEL_PATH=/workspace/models
+SAVE_PATH=/workspace/output/spec-rl-grpo-1.7b
+PROJECT_NAME=spec-rl-main
 
 # for vllm 0.9.1: uncomment to fix oov issue
-sudo bash ${PROJECT_DIR}/training_scripts/fix_vllm_oov.sh ${PROJECT_DIR}
+if command -v sudo >/dev/null 2>&1; then
+  sudo bash ${PROJECT_DIR}/training_scripts/fix_vllm_oov.sh ${PROJECT_DIR}
+else
+  bash ${PROJECT_DIR}/training_scripts/fix_vllm_oov.sh ${PROJECT_DIR}
+fi
 
 cd ${PROJECT_DIR}
 export WORKING_DIR=${PROJECT_DIR}
@@ -14,14 +18,15 @@ export WORKING_DIR=${PROJECT_DIR}
 
 bash ${PROJECT_DIR}/training_scripts/train_grpo-spec-sampling.sh \
     --dataset_name deepmath \
-    --train_file_name train_sample_6144_context_4k \
+    --train_file_name train_sample_6144 \
     --model_name Qwen3-1.7B-base \
+    --num_gpu 4 \
     --model_path ${MODEL_PATH} \
-    --max_response_length 4096 \
-    --train_batch_size 1024 \
-    --rollout_n 8 \
-    --rollout_gpu_memory_util 0.8 \
-    --rollout_tp 2 \
+    --max_response_length 2048 \
+    --train_batch_size 128 \
+    --rollout_n 2 \
+    --rollout_gpu_memory_util 0.5 \
+    --rollout_tp 1 \
     --total_epochs 20 \
     --total_steps 100 \
     --rollout_name vllm \

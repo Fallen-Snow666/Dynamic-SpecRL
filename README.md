@@ -105,7 +105,7 @@ MODEL_PATH=path-to-default-base-model-dir
 CHECKPOINT_PATH=path-to-default-save-model-path
 ```
 
-#### (B) SPEC-RL
+#### (B) SPEC-RL（静态宽容度）
 
 1. Set **your own project root** and **SPEC-RL parameters ⚡**:
 
@@ -118,12 +118,12 @@ MODEL_PATH=path-to-your-base-model-path
 SAVE_PATH=path-to-your-save-path
 PROJECT_NAME=your-custom-project-name
 
-# turn on speculative decoding mode and lenience
+# turn on speculative decoding mode and static lenience
 --spec_decoding True \
 --bias 0.5 \
 ```
 
-2. Set specl-rl GRPO main script:
+2. Set spec-rl GRPO main script:
 
 File: `training_scripts/train_grpo-spec-sampling.sh`
 
@@ -136,6 +136,19 @@ CHECKPOINT_PATH=path-to-default-save-model-path
 
 SPEC_DECODING=False
 BIAS=0.0
+```
+
+#### (C) SPEC-RL（动态宽容度 l_t = f(t, H)）
+
+主脚本：`training_scripts/train_grpo-spec-dynamic-lenience.sh`  
+入口示例：`training_scripts/spec-rl/1.7B-grpo-dynamic-lenience.sh`
+
+```bash
+# 默认已开启 spec_decoding、spec_dynamic_lenience、bias=0.5
+# 可通过 CLI 覆盖位置衰减与熵调制系数：
+--spec_lenience_pos_decay 0.01 \
+--spec_lenience_entropy_beta 1.0 \
+--spec_lenience_entropy_spike_beta 2.0 \
 ```
 
 ### 4️⃣ Login to Weights & Biases
@@ -152,11 +165,23 @@ wandb login
 bash training_scripts/vanilla-grpo/1.7B-grpo.sh
 ```
 
-**SPEC-RL (with speculative decoding) GRPO**:
+**SPEC-RL（静态宽容度）**:
 
 ```bash
 bash training_scripts/spec-rl/1.7B-grpo-lenience-0.5.sh
 ```
+
+**SPEC-RL（动态宽容度 l_t = f(t, H)）**:
+
+```bash
+bash training_scripts/spec-rl/1.7B-grpo-dynamic-lenience.sh
+```
+
+| 训练方式 | 主脚本 | 入口示例 |
+|---------|--------|---------|
+| Vanilla GRPO | `train_grpo.sh` | `vanilla-grpo/1.7B-grpo.sh` |
+| SPEC-RL 静态 l | `train_grpo-spec-sampling.sh` | `spec-rl/1.7B-grpo-lenience-0.5.sh` |
+| SPEC-RL 动态 l_t | `train_grpo-spec-dynamic-lenience.sh` | `spec-rl/1.7B-grpo-dynamic-lenience.sh` |
 
 After the first run, monitor logs under `logs/` (and your W\&B project if enabled).
 

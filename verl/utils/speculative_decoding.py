@@ -71,15 +71,143 @@ def spec_cut(
 
 
 @torch.no_grad()
+def compute_dynamic_lenience_bias(
+    response_mask: torch.Tensor,
+    entropy: torch.Tensor | None = None,
+    *,
+    l_base: float = 0.5,
+    pos_decay_gamma: float = 0.01,
+    entropy_beta: float = 1.0,
+    entropy_spike_beta: float = 2.0,
+    min_l: float = 0.0,
+    max_l: float | None = None,
+    # --- improved knobs (default off => backward compatible) ---
+    pos_normalize: bool = False,
+    pos_warmup_ratio: float = 0.0,
+    pos_abs_decay_gamma: float = 0.0,
+    entropy_norm: float | None = None,
+    static_mix: float = 0.0,
+) -> tuple[torch.Tensor, dict[str, float]]:
+    """Compute per-token dynamic lenience l_t = f(t, H(y_t)) as bias = -l_t.
+
+    l_t = mix * l_base + (1 - mix) * [ l_base * pos_factor(t) * entropy_factor(H_t) ]
+
+    Position factor:
+      - pos_normalize=False: pos_factor = exp(-gamma * t)            (absolute index)
+      - pos_normalize=True : tau = t / (resp_len - 1) in [0,1],
+                             pos_factor = exp(-gamma * tau)           (length-invariant)
+      - pos_warmup_ratio>0 : multiply by a linear ramp over the first
+                             `warmup` fraction so the very first tokens are NOT
+                             the most lenient (mitigates over-reuse on easy tasks).
+      - pos_abs_decay_gamma>0 : additionally multiply by exp(-gamma_abs * t)
+                             (absolute index). Combined with pos_normalize this
+                             keeps length-invariance for short/medium responses
+                             but still tightens acceptance at very large absolute
+                             positions, protecting long-form reasoning
+                             (e.g. minerva_math / math500) from late over-reuse.
+
+    Entropy factor (only when entropy is provided):
+      - H normalized by `entropy_norm` (e.g. log(vocab)); if None, by the
+        batch mean of valid entropy => `entropy_beta` is scale-stable.
+      - spike = relu(H_norm - causal_mean(H_norm)) is a causal, low-noise
+        replacement for the single-step difference.
+      - entropy_factor = 1 / (1 + beta * H_norm + spike_beta * spike).
+
+    Returns:
+        bias: [B, R] tensor, negative values mean more lenient acceptance.
+        metrics: scalar diagnostics for logging.
+    """
+    assert response_mask.dim() == 2
+    B, R = response_mask.shape
+    device = response_mask.device
+    valid = response_mask.bool()
+    valid_f = valid.float()
+    resp_len = valid_f.sum(dim=1)  # [B]
+
+    # ---- position factor ----
+    t = torch.arange(R, device=device, dtype=torch.float32).unsqueeze(0).expand(B, R)
+    if pos_normalize:
+        denom_len = (resp_len - 1.0).clamp(min=1.0).unsqueeze(1)  # [B,1]
+        tau = (t / denom_len).clamp(0.0, 1.0)
+        decay = torch.exp(-pos_decay_gamma * tau)
+    else:
+        decay = torch.exp(-pos_decay_gamma * t)
+
+    if pos_warmup_ratio and pos_warmup_ratio > 0.0:
+        if pos_normalize:
+            tau_warm = (t / denom_len).clamp(0.0, 1.0)
+            ramp = (tau_warm / float(pos_warmup_ratio)).clamp(0.0, 1.0)
+        else:
+            warm_len = (resp_len * float(pos_warmup_ratio)).clamp(min=1.0).unsqueeze(1)
+            ramp = (t / warm_len).clamp(0.0, 1.0)
+        pos_factor = ramp * decay
+    else:
+        pos_factor = decay
+
+    if pos_abs_decay_gamma and pos_abs_decay_gamma > 0.0:
+        pos_factor = pos_factor * torch.exp(-pos_abs_decay_gamma * t)
+
+    # ---- entropy factor ----
+    if entropy is not None:
+        assert entropy.shape == response_mask.shape
+        H = entropy.float().masked_fill(~valid, 0.0)
+        if entropy_norm is not None and entropy_norm > 0:
+            norm = float(entropy_norm)
+        else:
+            norm = (H.sum() / valid_f.sum().clamp(min=1.0)).item()
+            norm = norm if norm > 1e-6 else 1.0
+        H_norm = (H / norm).masked_fill(~valid, 0.0)
+
+        # causal baseline: cumulative mean of H_norm up to t
+        csum = torch.cumsum(H_norm, dim=1)
+        cnt = torch.arange(1, R + 1, device=device, dtype=torch.float32).unsqueeze(0)
+        causal_mean = csum / cnt
+        spike = (H_norm - causal_mean).clamp(min=0.0).masked_fill(~valid, 0.0)
+
+        entropy_factor = 1.0 / (1.0 + entropy_beta * H_norm + entropy_spike_beta * spike)
+    else:
+        H = torch.zeros(B, R, device=device)
+        H_norm = torch.zeros(B, R, device=device)
+        spike = torch.zeros(B, R, device=device)
+        entropy_factor = torch.ones(B, R, device=device)
+
+    l_dyn = l_base * pos_factor * entropy_factor
+    if static_mix and static_mix > 0.0:
+        sm = float(min(max(static_mix, 0.0), 1.0))
+        l_t = sm * l_base + (1.0 - sm) * l_dyn
+    else:
+        l_t = l_dyn
+    l_t = l_t.masked_fill(~valid, 0.0)
+    if max_l is not None:
+        l_t = l_t.clamp(min=min_l, max=float(max_l))
+    else:
+        l_t = l_t.clamp(min=min_l)
+
+    bias = -l_t
+    denom = valid_f.sum().clamp(min=1.0)
+    metrics = {
+        "spec/dynamic_l_base": float(l_base),
+        "spec/avg_dynamic_l": (l_t * valid_f).sum().item() / denom.item(),
+        "spec/avg_pos_factor": ((pos_factor * valid_f).sum().item() / denom.item()),
+        "spec/avg_entropy_factor": ((entropy_factor * valid_f).sum().item() / denom.item()),
+        "spec/avg_entropy": ((H * valid_f).sum().item() / denom.item()),
+        "spec/avg_entropy_norm": ((H_norm * valid_f).sum().item() / denom.item()),
+        "spec/avg_entropy_spike": ((spike * valid_f).sum().item() / denom.item()),
+    }
+    return bias, metrics
+
+
+@torch.no_grad()
 def spec_cut_with_knobs(
     old_logp: torch.Tensor,         # [B,R]
     new_logp: torch.Tensor,         # [B,R]
     response_mask: torch.Tensor,    # [B,R] 1=valid response token
     *,
-    bias: float = 0.0,              # b:  >0 more strict; <0 more lenient
+    bias: float | torch.Tensor = 0.0,  # scalar or [B,R]; <0 more lenient
     scale: float = 1.0,             # s:  <1 more lenient; >1 more strict
     p_abs_thresh: float | None = None,  # optional: new >= 0.3
     seed: int | None = None,
+    extra_metrics: dict | None = None,
 ):
     assert old_logp.shape == new_logp.shape == response_mask.shape and old_logp.dim()==2
     B, R   = new_logp.shape
@@ -88,7 +216,12 @@ def spec_cut_with_knobs(
 
     delta  = (new_logp - old_logp).masked_fill(~valid, 0.0)  # Δ
 
-    delta2 = scale * (delta - bias)
+    if isinstance(bias, torch.Tensor):
+        assert bias.shape == new_logp.shape
+        bias_t = bias.to(dtype=delta.dtype, device=delta.device)
+    else:
+        bias_t = float(bias)
+    delta2 = scale * (delta - bias_t)
 
     logU = torch.log(_rand_like_compat(new_logp, seed=seed).clamp_min(1e-12))
     accept = (~valid) | (delta2 >= 0) | (logU <= delta2)
@@ -115,9 +248,19 @@ def spec_cut_with_knobs(
         "spec/avg_cut_idx":      cut_idx.float().mean().item(),
         "spec/avg_resp_len":     resp_len.float().mean().item(),
         "spec/avg_saved_tokens": saved_tokens.float().mean().item(),
-        "spec/bias": float(bias), "spec/scale": float(scale),
-
+        "spec/scale": float(scale),
     }
+    if isinstance(bias, torch.Tensor):
+        valid_f = valid.float()
+        denom = valid_f.sum().clamp(min=1.0)
+        metrics["spec/bias_mean"] = (bias.to(torch.float32) * valid_f).sum().item() / denom.item()
+        metrics["spec/dynamic_lenience"] = 1.0
+    else:
+        metrics["spec/bias"] = float(bias)
+        metrics["spec/dynamic_lenience"] = 0.0
+    if extra_metrics:
+        metrics.update(extra_metrics)
+
     return {
         "cut_idx": cut_idx,
         "idx_reuse": idx_reuse, "idx_need": idx_need,
@@ -126,6 +269,56 @@ def spec_cut_with_knobs(
         "metrics": metrics
         
     }
+
+
+@torch.no_grad()
+def spec_cut_with_dynamic_lenience(
+    old_logp: torch.Tensor,
+    new_logp: torch.Tensor,
+    response_mask: torch.Tensor,
+    entropy: torch.Tensor,
+    *,
+    l_base: float = 0.5,
+    pos_decay_gamma: float = 0.01,
+    entropy_beta: float = 1.0,
+    entropy_spike_beta: float = 2.0,
+    min_l: float = 0.0,
+    max_l: float | None = None,
+    pos_normalize: bool = False,
+    pos_warmup_ratio: float = 0.0,
+    pos_abs_decay_gamma: float = 0.0,
+    entropy_norm: float | None = None,
+    static_mix: float = 0.0,
+    scale: float = 1.0,
+    p_abs_thresh: float | None = None,
+    seed: int | None = None,
+):
+    """Speculative cut with l_t = f(t, H(y_t)): position decay + entropy modulation."""
+    bias, dyn_metrics = compute_dynamic_lenience_bias(
+        response_mask=response_mask,
+        entropy=entropy,
+        l_base=l_base,
+        pos_decay_gamma=pos_decay_gamma,
+        entropy_beta=entropy_beta,
+        entropy_spike_beta=entropy_spike_beta,
+        min_l=min_l,
+        max_l=max_l,
+        pos_normalize=pos_normalize,
+        pos_warmup_ratio=pos_warmup_ratio,
+        pos_abs_decay_gamma=pos_abs_decay_gamma,
+        entropy_norm=entropy_norm,
+        static_mix=static_mix,
+    )
+    return spec_cut_with_knobs(
+        old_logp=old_logp,
+        new_logp=new_logp,
+        response_mask=response_mask,
+        bias=bias,
+        scale=scale,
+        p_abs_thresh=p_abs_thresh,
+        seed=seed,
+        extra_metrics=dyn_metrics,
+    )
 
 
 @torch.no_grad()

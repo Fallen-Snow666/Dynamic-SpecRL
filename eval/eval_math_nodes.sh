@@ -2,7 +2,7 @@
 
 # example usage: bash eval_math.sh --run_name verl-grpo-fix-math-eval-large-reward_temp1.0_ppomicro4_Qwen2.5-14B_simplelr_math_35 --init_model Qwen2.5-14B --template qwen25-math-cot  --tp_size 1
 
-PROJECT_DIR=/home/work/compass_innovation/bsliu/Spec-RL
+PROJECT_DIR=/workspace/Spec-RL
 
 cd ${PROJECT_DIR}/eval/simplelr_math_eval
 
@@ -11,7 +11,7 @@ export NCCL_DEBUG=warn
 set -x
 
 export WANDB_OFFICIAL=1
-export WANDB_API_KEY=TO_BE_FILLED
+# 请 export WANDB_API_KEY=... 后再跑；勿在脚本中写死 key
 TOTAL_NODES=${ARNOLD_WORKER_NUM:-1}  # Default to 1 if not set
 CURRENT_NODE=${ARNOLD_ID:-0}  # Default to 0 if not set
 
@@ -173,11 +173,20 @@ get_all_checkpoints() {
 # Get all checkpoints
 
 readarray -t all_checkpoints < <(get_all_checkpoints "$base_checkpoint_path" "$specific_steps")
+# 过滤空行（路径不存在时 get_all_checkpoints 会 echo ""，readarray 会误当成 1 个 checkpoint）
+filtered_checkpoints=()
+for ckpt in "${all_checkpoints[@]}"; do
+    if [ -n "$ckpt" ]; then
+        filtered_checkpoints+=("$ckpt")
+    fi
+done
+all_checkpoints=("${filtered_checkpoints[@]}")
 total_ckpts=${#all_checkpoints[@]}
 
 if [ $total_ckpts -eq 0 ]; then
-    echo "No checkpoints found to evaluate."
-    exit 0
+    echo "No checkpoints found to evaluate under: $base_checkpoint_path"
+    echo "期望存在目录: ${base_checkpoint_path}/global_step_<N>/actor/huggingface"
+    exit 1
 fi
 
 echo "Total checkpoints: $total_ckpts"
@@ -196,32 +205,43 @@ printf '%s\n' "${node_checkpoints[@]}"
 tmp_ckpt_file=$(mktemp)
 printf '%s\n' "${node_checkpoints[@]}" > "$tmp_ckpt_file"
 
+CONVERT_RC=0
 if [ "$just_wandb" != "true" ]; then
-    # # 调用转化和评估脚本
     bash sh/convert_and_evaluate_gpu_nodes.sh \
-    "$eval_script_path" \
-    "$base_checkpoint_path" \
-    "$init_model_path" \
-    "$template" \
-    "$benchmarks" \
-    "$temperature" \
-    "$max_tokens" \
-    "$top_p" \
-    "$tp_size" \
-    "$tmp_ckpt_file" \
-    "$output_dir" \
-    "$overwrite" \
-    "$n_sampling"
+        "$eval_script_path" \
+        "$base_checkpoint_path" \
+        "$init_model_path" \
+        "$template" \
+        "$benchmarks" \
+        "$temperature" \
+        "$max_tokens" \
+        "$top_p" \
+        "$tp_size" \
+        "$tmp_ckpt_file" \
+        "$output_dir" \
+        "$overwrite" \
+        "$n_sampling" || CONVERT_RC=$?
+    if [ "$CONVERT_RC" -ne 0 ]; then
+        echo "[WARN] GPU 评测退出码=${CONVERT_RC}，仍将执行 collect 汇总 CSV/图表"
+    fi
 fi
 
 
 
-python ${PROJECT_DIR}/eval/simplelr_math_eval/sh/collect_results.py \
-    --base_dir "$base_checkpoint_path/$output_dir" \
-    --model_name $init_model_path \
-    --wandb_project "${wandb_project}" \
-    --wandb_api_key "${WANDB_API_KEY}" \
-    --wandb_run_name $RUN_NAME \
-    --temperature $temperature \
-    --benchmarks $benchmarks \
-    --use_wandb   # whether to push to wandb
+# collect 阶段不按 temperature 过滤（评测文件多为 t1.0；默认 temperature=0.0 会筛空）
+COLLECT_ARGS=(
+    --base_dir "$base_checkpoint_path/$output_dir"
+    --model_name "$init_model_path"
+    --wandb_project "${wandb_project}"
+    --wandb_run_name "$RUN_NAME"
+    --temperature -1
+    --benchmarks "$benchmarks"
+)
+if [ -n "${WANDB_API_KEY}" ] && [ "${WANDB_API_KEY}" != "TO_BE_FILLED" ]; then
+    COLLECT_ARGS+=(--use_wandb --wandb_api_key "${WANDB_API_KEY}")
+    echo "Wandb upload enabled (project=${wandb_project})"
+else
+    echo "[WARN] 未设置 WANDB_API_KEY，跳过 wandb。CSV: $base_checkpoint_path/$output_dir/eval_results.csv"
+fi
+
+python "${PROJECT_DIR}/eval/simplelr_math_eval/sh/collect_results.py" "${COLLECT_ARGS[@]}"
